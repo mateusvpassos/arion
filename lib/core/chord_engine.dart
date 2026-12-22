@@ -53,7 +53,7 @@ class ChordEngine {
   // D7/9 (tensão com barra), Bø, Cº...
   static final _chordTok = RegExp(
       r'^[A-G][#b]?(?:maj|min|m|M|dim|aug|sus|add|º|°|ø|[0-9]+|[+\-]|[#b][0-9]+'
-      r'|\([^)]*\)|/[A-G][#b]?|/[#b+\-]?[0-9]+[+\-]?)*$');
+      r'|\([^)]*\)|/[A-G][#b]?|/[#b+\-]?[0-9]+[+\-#b]?)*$');
 
   // marcações que aparecem no meio das linhas de acorde e não podem
   // fazer a linha inteira virar letra: (2x), x2, bis, |, -, /, N.C., %
@@ -78,30 +78,114 @@ class ChordEngine {
 
   static final _ws = RegExp(r'\S+');
 
-  /// Linha só de acordes (e marcações), com pelo menos um acorde de verdade.
-  static bool _isChordLine(String line) {
-    final toks = _ws.allMatches(line).map((m) => m.group(0)!).toList();
-    if (toks.isEmpty) return false;
-    var temAcorde = false;
-    for (final t in toks) {
-      if (_isAnnot(t)) continue;
-      if (!_isChord(_fixParens(t))) return false;
-      temAcorde = true;
-    }
-    return temAcorde;
+  /// Grafia do acorde como o resto do app espera: "am7" -> "Am7",
+  /// "F♯m" -> "F#m", "CMaj7" -> "Cmaj7", "CΔ" -> "C7M". O que não é acorde
+  /// volta como veio.
+  static String arrumarAcorde(String t) {
+    final limpo = t.trim();
+    var r = limpo
+        .replaceAll('♯', '#')
+        .replaceAll('♭', 'b')
+        .replaceAll(RegExp('Maj|MAJ'), 'maj')
+        .replaceAll(RegExp('[Δ△]7?'), '7M');
+    if (_isChord(r)) return r;
+    r = r
+        .replaceFirstMapped(RegExp(r'^[a-g]'), (m) => m[0]!.toUpperCase())
+        .replaceFirstMapped(RegExp(r'/[a-g](?=[#b]?$)'), (m) => m[0]!.toUpperCase());
+    return _isChord(r) ? r : limpo;
   }
 
-  static SongLine _mergeChordLyric(String chordLine, String lyric) {
-    final chords = <Chord>[];
-    int maxCol = 0;
-    for (final m in _ws.allMatches(chordLine)) {
+  /// Acordes e marcações da linha, com a coluna de cada um; null se a linha
+  /// é letra. Primeiro a leitura exata; se um item não encaixa, a tolerante.
+  static List<Chord>? _lerAcordes(String line) {
+    final out = <Chord>[];
+    var temAcorde = false;
+    for (final m in _ws.allMatches(line)) {
       final t = m.group(0)!;
-      chords.add(Chord(_isAnnot(t) ? t : _fixParens(t), m.start));
-      if (m.start > maxCol) maxCol = m.start;
+      if (_isAnnot(t)) {
+        out.add(Chord(t, m.start));
+        continue;
+      }
+      final c = _fixParens(t);
+      if (!_isChord(c)) return _lerTolerante(line);
+      out.add(Chord(c, m.start));
+      temAcorde = true;
     }
-    var lyr = lyric;
-    if (lyr.length < maxCol) lyr = lyr.padRight(maxCol);
-    return SongLine(lyr, chords);
+    return temAcorde ? out : null;
+  }
+
+  // "2 vezes", "(2 vezes)", "( 2x )" -> uma marcação só: 2x, (2x)
+  static final _vezes = RegExp(
+      r'(^|[\s|])((?:\(\s*)?)(\d+)\s*(?:vezes|vez|x)(?![A-Za-zÀ-ÿ0-9])((?:\s*\))?)',
+      caseSensitive: false);
+  static final _entreSeparadores = RegExp(r'[^\-–—|>→,;:]+');
+  // acordes que também são palavra ("E a", "Em"): sozinhos não provam nada
+  static const _podeSerPalavra = {'A', 'E', 'Em'};
+
+  /// Leitura tolerante: vírgula, asterisco, "C-G-Am", "(G)", "2 vezes",
+  /// minúsculo, ♯/♭. Só vale se TODO item da linha for acorde ou marcação e
+  /// se houver um acorde que não possa ser palavra, p/ "E a" seguir letra.
+  static List<Chord>? _lerTolerante(String line) {
+    final out = <Chord>[];
+    final resto = line.replaceAllMapped(_vezes, (m) {
+      final marca = '${m[3]}x';
+      out.add(Chord(m[2]!.isNotEmpty && m[4]!.isNotEmpty ? '($marca)' : marca,
+          m.start + m[1]!.length));
+      return m[1]! + ' ' * (m[0]!.length - m[1]!.length);
+    });
+    var acordes = 0;
+    var certeza = false, minusculo = false, inequivoco = false;
+
+    // false = não é acorde nem marcação
+    bool item(String t, int pos) {
+      if (_isAnnot(t)) {
+        out.add(Chord(t, pos));
+        return true;
+      }
+      final c = arrumarAcorde(t);
+      if (!_isChord(c)) return false;
+      out.add(Chord(c, pos));
+      acordes++;
+      if (!_podeSerPalavra.contains(c) && t != 'bb') certeza = true;
+      if (t[0] != c[0]) minusculo = true;
+      if (t.contains(RegExp(r'[0-9#♯/]'))) inequivoco = true;
+      return true;
+    }
+
+    for (final m in _ws.allMatches(resto)) {
+      var t = m.group(0)!;
+      var pos = m.start;
+      if (_isAnnot(t)) {
+        item(t, pos);
+        continue;
+      }
+      final ini = RegExp(r'^[,;:*]+').firstMatch(t)?.end ?? 0;
+      t = t.substring(ini).replaceFirst(RegExp(r'[,;:.*…]+$'), '');
+      pos += ini;
+      if (RegExp(r'^\([^()]*\)$').hasMatch(t)) {
+        t = t.substring(1, t.length - 1);
+        pos++;
+      } else {
+        final semParen = _fixParens(t);
+        if (t.startsWith('(') && !semParen.startsWith('(')) pos++;
+        t = semParen;
+      }
+      if (t.isEmpty || item(t, pos)) continue;
+      for (final p in _entreSeparadores.allMatches(t)) {
+        if (!item(p.group(0)!, pos + p.start)) return null;
+      }
+    }
+    if (!certeza || (minusculo && acordes < 2 && !inequivoco)) return null;
+    return out..sort((a, b) => a.idx.compareTo(b.idx));
+  }
+
+  /// Linha só de acordes (e marcações), com pelo menos um acorde de verdade.
+  static bool _isChordLine(String line) => _lerAcordes(line) != null;
+
+  static SongLine _mergeChordLyric(String chordLine, String lyric) {
+    final chords = _lerAcordes(chordLine) ?? <Chord>[];
+    final maxCol = chords.fold<int>(0, (m, c) => max(m, c.idx));
+    return SongLine(lyric.padRight(maxCol), chords);
   }
 
   // ---- colchetes inline ([G]letra) ----
@@ -111,7 +195,7 @@ class ChordEngine {
   // acorde p/ não perder cifra já salva com grafia fora do padrão.
   static final _palavra = RegExp(r'^[A-Za-zÀ-ÿ][a-zà-ÿ]{2,}$');
   static bool _bracketIsText(String c) {
-    if (_isChord(_fixParens(c))) return false;
+    if (_isChord(arrumarAcorde(_fixParens(c)))) return false;
     // palavra ganha de anotação: "[Bis]" no meio da letra é texto, mas
     // "[(2x)]" e "[|]" (que o próprio editor gera) continuam marcação
     return c.trim().isEmpty || c.contains(RegExp(r'\s')) || _palavra.hasMatch(c);
@@ -133,7 +217,7 @@ class ChordEngine {
         if (end > i) {
           final c = raw.substring(i + 1, end);
           if (!_bracketIsText(c)) {
-            chords.add(Chord(c, buf.length));
+            chords.add(Chord(arrumarAcorde(c), buf.length));
             i = end + 1;
             continue;
           }
@@ -369,22 +453,28 @@ class ChordEngine {
   // ---- seções escritas em texto ----
 
   // "Refrão:", "REFRÃO", "1ª Parte", "Parte 2", "Primeira parte", "Intro: C G",
-  // "Refrão (2x):". Só vale com palavra-chave conhecida, p/ "E Jesus disse:"
+  // "Refrão (2x):", "Intro 2x: C G". Só vale com palavra-chave conhecida, p/ "E Jesus disse:"
   // continuar sendo letra.
   static final _textHead = RegExp(
       r'^\s*((?:(?:\d+\s*[ªºa°]?|primeira|segunda|terceira|quarta|quinta|sexta|'
       r's[ée]tima|[úu]ltima)\s+)?'
       r'(?:intro(?:du[çc][ãa]o)?|refr[ãa]o|pr[ée][-\s]?refr[ãa]o|coro|ponte|solo|'
       r'final|verso|estrofe|parte|interl[úu]dio|outro|chorus|verse|bridge|riff|'
-      r'pré|pre)'
-      r'(?:\s*\d+)?(?:\s*\([^)]*\))?)\s*:?(.*)$',
+      r'instrumental|(?:passagem|tag)(?=[^:]*:)|pré|pre)'
+      r'(?:\s*\d+(?!\s*x))?(?:\s*\d+\s*x)?(?:\s*\([^)]*\))?)\s*:?(.*)$',
       caseSensitive: false);
+
+  static final _headParen = RegExp(r'^\s*\(([^()]+)\)\s*:?\s*(\S.*)$');
 
   /// [nome, resto] se a linha é um cabeçalho de seção escrito por extenso.
   static List<String>? _textSection(String line) {
+    // "(Intro) C G" = "Intro: C G"; "(Refrão)" sozinho é "repete o refrão"
+    final par = _headParen.firstMatch(line);
+    if (par != null) line = '${par[1]}: ${par[2]}';
     final m = _textHead.firstMatch(line);
     if (m == null) return null;
-    final rest = m.group(2)!;
+    // "Intro - C G": o traço é separador, não marcação
+    final rest = m.group(2)!.replaceFirst(RegExp(r'^\s*[-–—]\s+(?=\S)'), '');
     // resto só pode ser vazio ou acordes ("Intro: C G Am"); se for letra,
     // é verso que começa com "Final", "Ponte"... e não cabeçalho
     if (rest.trim().isNotEmpty && !_isChordLine(rest)) return null;
@@ -398,7 +488,7 @@ class ChordEngine {
     if (m == null) return null;
     final name = m.group(1)!.trim();
     final rest = m.group(2)!;
-    if (_isChord(_fixParens(name)) || _isAnnot(name) || _hasInlineChord(rest)) {
+    if (_isChord(arrumarAcorde(_fixParens(name))) || _isAnnot(name) || _hasInlineChord(rest)) {
       return null;
     }
     return [name, rest];
@@ -508,6 +598,38 @@ class ChordEngine {
   /// BOM...): grudados no acorde, "​D" deixava de ser acorde.
   static final _invisiveis = RegExp('[​-‍⁠﻿]');
 
+  static bool _isLyric(String? l) =>
+      l != null &&
+      l.trim().isNotEmpty &&
+      !_isChordLine(l) &&
+      !_isSectionLine(l) &&
+      _directive.firstMatch(l) == null;
+
+  /// Texto que veio com uma linha em branco entre o acorde e a letra (Word,
+  /// WhatsApp...): sem tirar, o acorde ficava numa linha e a letra em outra.
+  /// Só mexe se NENHUM acorde está colado na letra, p/ não juntar uma
+  /// introdução com o primeiro verso.
+  static List<String> _tirarEspacoDuplo(List<String> l) {
+    bool vazia(int i) => l[i].trim().isEmpty;
+    final vaos = <int>{};
+    for (var i = 0; i + 1 < l.length; i++) {
+      if (!_isChordLine(l[i])) continue;
+      if (_isLyric(l[i + 1])) return l;
+      if (i + 2 < l.length && vazia(i + 1) && _isLyric(l[i + 2])) vaos.add(i + 1);
+    }
+    if (vaos.isEmpty) return l;
+    var tudoDuplo = true;
+    for (var i = 0; i + 1 < l.length; i++) {
+      if (!vazia(i) && !vazia(i + 1)) tudoDuplo = false;
+    }
+    if (!tudoDuplo && vaos.length < 2) return l;
+    return [
+      for (var i = 0; i < l.length; i++)
+        // tudo duplo: cada vão perde uma linha em branco
+        if (tudoDuplo ? !(vazia(i) && i > 0 && !vazia(i - 1)) : !vaos.contains(i)) l[i],
+    ];
+  }
+
   static List<Section> importText(String text) {
     final clean = text
         .replaceAll(_invisiveis, '')
@@ -515,7 +637,7 @@ class ChordEngine {
         .split('\n')
         .map(_stripTags)
         .toList();
-    final raw = _fixCifraClub(clean).map(_stripResidue).toList();
+    final raw = _tirarEspacoDuplo(_fixCifraClub(clean).map(_stripResidue).toList());
     final sections = <Section>[];
     var cur = Section('', []);
     var started = false;
@@ -538,13 +660,6 @@ class ChordEngine {
       cur = Section(name, []);
       started = true;
     }
-
-    bool isLyric(String? l) =>
-        l != null &&
-        l.trim().isNotEmpty &&
-        !_isChordLine(l) &&
-        !_isSectionLine(l) &&
-        _directive.firstMatch(l) == null;
 
     for (var i = 0; i < raw.length; i++) {
       var line = raw[i];
@@ -597,7 +712,7 @@ class ChordEngine {
 
       if (_isChordLine(line)) {
         final next = i + 1 < raw.length ? raw[i + 1] : null;
-        if (isLyric(next)) {
+        if (_isLyric(next)) {
           cur.lines.add(_mergeChordLyric(line, next!));
           i++;
         } else {

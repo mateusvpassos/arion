@@ -1042,7 +1042,7 @@ class _SongEditPageState extends State<SongEditPage> {
         ],
       ),
     );
-    final t = sym?.trim() ?? '';
+    final t = ChordEngine.arrumarAcorde(sym ?? '');
     if (t.isNotEmpty) {
       setState(() {
         if (!_meus.contains(t)) _meus.insert(0, t);
@@ -1075,7 +1075,7 @@ class _SongEditPageState extends State<SongEditPage> {
     if (res == '__del__') {
       line.chords.remove(c);
     } else if (res.trim().isNotEmpty) {
-      c.sym = res.trim();
+      c.sym = ChordEngine.arrumarAcorde(res);
     }
     _recordChange();
   }
