@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:path_provider/path_provider.dart';
+import '../core/pasta.dart';
 import '../core/chord_engine.dart';
 import '../models/audit.dart';
 import '../models/song.dart';
@@ -73,7 +73,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> load() async {
-    final dir = await getApplicationDocumentsDirectory();
+    final dir = await pastaDados();
     _file = File('${dir.path}/arion_data.json');
     // antes do nome Arion o arquivo era mymusic_data.json (no PC fica na mesma
     // pasta Documentos): traz ele p/ não perder nada
@@ -762,7 +762,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<String> writeBackupFile() async {
-    final dir = await getApplicationDocumentsDirectory();
+    final dir = await pastaDados();
     final f = File('${dir.path}/arion_backup.json');
     await f.writeAsString(exportJson());
     return f.path;
