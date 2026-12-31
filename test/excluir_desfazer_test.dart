@@ -3,11 +3,34 @@ import 'package:arion/cloud/cloud_state.dart';
 import 'package:arion/core/avisos.dart';
 import 'package:arion/data/store.dart';
 import 'package:arion/models/song.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:firebase_auth_mocks/firebase_auth_mocks.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const eu = 'ana@x.com';
+
+/// Como o Android: o lote demora e uma gravação feita depois pode passar na
+/// frente.
+class _BancoLento extends FakeFirebaseFirestore {
+  @override
+  WriteBatch batch() => _LoteLento(super.batch());
+}
+
+class _LoteLento implements WriteBatch {
+  final WriteBatch b;
+  _LoteLento(this.b);
+  @override
+  Future<void> commit() =>
+      Future.delayed(const Duration(milliseconds: 50), b.commit);
+  @override
+  void delete(DocumentReference d) => b.delete(d);
+  @override
+  void set<T>(DocumentReference<T> d, T data, [SetOptions? o]) =>
+      b.set(d, data, o);
+  @override
+  void update<T>(DocumentReference<T> d, T data) => b.update(d, data);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -62,6 +85,23 @@ void main() {
       outro.importJson(st.exportJson());
       expect(outro.songById('b'), isNotNull);
     });
+  });
+
+  test('ligar ao acervo logo depois de criar espera a música subir', () async {
+    final db = _BancoLento();
+    await db.doc('grupos/g').set({'nome': 'G', 'dono': eu, 'membros': [eu]});
+    final st = AppState();
+    final c = CloudState(st, banco: db)
+      ..user = MockUser(email: eu, displayName: 'Ana');
+    await c.init();
+    c.escolherGrupo(Grupo('g', 'G', eu, [eu]));
+    await pumpEventQueue();
+    final s = Song(id: 'n', title: 'Nova');
+    c.acao(const Msg('Salvando…', 'Salva'), () => st.upsertSong(s));
+    await c.atualizarCampos(s, {'baseId': 'n', 'baseRev': 1});
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect((await db.doc('grupos/g/musicas/n').get()).data()?['baseId'], 'n');
+    expect(avisos.lista.where((a) => a.tipo == TipoAviso.erro), isEmpty);
   });
 
   group('com a nuvem', () {

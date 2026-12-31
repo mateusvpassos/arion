@@ -515,7 +515,9 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
     _gruposSub = _db
         .collection('grupos')
         .where('membros', arrayContains: eu)
-        .snapshots()
+        // com metadados: sem isto, "o servidor confirmou que não há grupo" não
+        // chega, e a conta nova ficava sem a biblioteca
+        .snapshots(includeMetadataChanges: true)
         .listen(
           (q) {
             grupos = q.docs.map(Grupo.fromDoc).where((g) => !g.apagado).toList()
@@ -838,7 +840,19 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> atualizarCampos(Song s, Map<String, dynamic> campos) async {
     app.touch();
     if (!ativa || !_songsNaNuvem.contains(s.id) || !podeEditarSong(s)) return;
-    await _semEsperar(_g.collection('musicas').doc(s.id).update(campos));
+    final ref = _g.collection('musicas').doc(s.id);
+    // No Android as gravações saem em paralelo: logo depois de criar, esta
+    // chegava antes da música e o servidor recusava. Sem internet a criação
+    // não confirma, mas em 2 s já está na fila, na frente desta.
+    final antes = _subindo[s.id];
+    if (antes != null) {
+      try {
+        await antes.timeout(const Duration(seconds: 2), onTimeout: () {});
+      } catch (_) {
+        return; // a música não subiu, e o aviso na tela já disse
+      }
+    }
+    await _semEsperar(ref.update(campos));
   }
 
   void _abrirGrupo(Grupo g) {
@@ -1109,8 +1123,16 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
       });
     _songsNaNuvem.add(s.id);
     _ultimaDaNuvem[s.id] = s.copy();
-    _semEsperar(b.commit(), Msg.calado('Salvar “${s.title}”'));
+    final f = b.commit();
+    _subindo[s.id] = f;
+    f.whenComplete(() {
+      if (_subindo[s.id] == f) _subindo.remove(s.id);
+    }).ignore();
+    _semEsperar(f, Msg.calado('Salvar “${s.title}”'));
   }
+
+  /// Músicas cuja gravação o servidor ainda não confirmou.
+  final Map<String, Future<void>> _subindo = {};
 
   Map<String, dynamic> _apagada() => {
     'apagada': true,
