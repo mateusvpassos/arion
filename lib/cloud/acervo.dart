@@ -339,16 +339,29 @@ class AcervoState extends ChangeNotifier {
     if (falta.isEmpty) return;
     _publicando = true;
     for (final s in falta) {
-      publicar(s);
+      // mesmo id da música: dois aparelhos gravam o mesmo documento. Se ele
+      // já está no acervo, só liga a cópia a ele.
+      final ja = musicas[s.id];
+      if (ja == null) {
+        publicar(s);
+        continue;
+      }
+      s
+        ..baseId = ja.id
+        ..baseRev = ja.versao;
+      cloud.atualizarCampos(s, {'baseId': ja.id, 'baseRev': ja.versao});
     }
     _publicando = false;
   }
 
-  /// Músicas da biblioteca que ainda não estão no acervo (as minhas).
-  List<Song> get naoPublicadas => app.songs
-      .where((s) =>
-          (s.baseId.isEmpty || !musicas.containsKey(s.baseId)) &&
-          (s.dono.isEmpty || s.dono == eu))
+  /// Músicas da biblioteca que nunca foram publicadas (as minhas).
+  List<Song> get naoPublicadas => nuncaPublicadas(app.songs, eu);
+
+  /// Com baseId que ainda não apareceu aqui, foi OUTRO aparelho (ou aba do
+  /// site) que acabou de publicar: publicar de novo trocava o baseId, o outro
+  /// fazia o mesmo, e a música se multiplicava no acervo.
+  static List<Song> nuncaPublicadas(Iterable<Song> songs, String eu) => songs
+      .where((s) => s.baseId.isEmpty && (s.dono.isEmpty || s.dono == eu))
       .toList();
 
   // ---------------- biblioteca/grupo <-> acervo ----------------
