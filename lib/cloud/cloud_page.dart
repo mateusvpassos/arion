@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/avisos.dart';
 import 'package:provider/provider.dart';
 import 'cloud_config.dart';
 import 'cloud_state.dart';
@@ -339,7 +340,10 @@ class _CloudPageState extends State<CloudPage> {
         ),
         const SizedBox(height: 10),
         FilledButton.icon(
-          onPressed: c.enviarBiblioteca,
+          onPressed: () => avisos.emLote(
+            const Msg('Enviando p/ a nuvem…', 'Tudo está na nuvem'),
+            c.enviarBiblioteca,
+          ),
           icon: const Icon(Icons.upload),
           label: const Text('Enviar p/ a nuvem'),
         ),

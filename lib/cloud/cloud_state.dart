@@ -6,6 +6,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/widgets.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:path_provider/path_provider.dart';
+import '../core/avisos.dart';
 import '../core/chord_engine.dart';
 import '../core/diff.dart';
 import '../data/store.dart';
@@ -169,7 +170,7 @@ DateTime? dataFirestore(dynamic v) {
 /// (firebase/firestore.rules) garantem isso mesmo se o app errar.
 class CloudState extends ChangeNotifier with WidgetsBindingObserver {
   final AppState app;
-  CloudState(this.app);
+  CloudState(this.app, {FirebaseFirestore? banco}) : _banco = banco; // banco: só nos testes
 
   bool get disponivel => CloudConfig.ligado;
   User? user;
@@ -207,7 +208,9 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _flushTimer;
   String _grupoSalvo = '';
 
-  FirebaseFirestore get _db => FirebaseFirestore.instance;
+  final FirebaseFirestore? _banco;
+  FirebaseFirestore get _db => _banco ?? FirebaseFirestore.instance;
+  FirebaseFirestore get db => _db;
   DocumentReference<Map<String, dynamic>> get _g =>
       _db.collection('grupos').doc(grupo!.id);
 
@@ -223,6 +226,7 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
     app.localSongHooks.add(_onLocalSong);
     app.localSetlistHooks.add(_onLocalSetlist);
     app.localDeleteHooks.add(_onLocalDelete);
+    app.localRestoreHooks.add(_onLocalRestore);
     if (!disponivel) return;
     WidgetsBinding.instance.addObserver(this);
     _grupoSalvo = await _lePrefs();
@@ -322,13 +326,15 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
     erro = null;
     final n = nome.length > 80 ? nome.substring(0, 80) : nome;
     try {
-      await _db.collection('pedidos').doc(eu).set({
+      final f = _db.collection('pedidos').doc(eu).set({
         'em': FieldValue.serverTimestamp(),
         'nome': n,
       });
+      avisos.acompanhar(f, const Msg('Pedindo acesso…', 'Pedido enviado'));
+      await f;
       pedi = true;
-    } catch (e) {
-      erro = 'Não deu para pedir acesso (precisa de internet): $e';
+    } catch (_) {
+      // o aviso na tela já diz o que houve
     }
     notifyListeners();
   }
@@ -342,11 +348,17 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
         'em': FieldValue.serverTimestamp(),
       })
       ..delete(_db.collection('pedidos').doc(p.email));
-    await _semEsperar(b.commit());
+    await _semEsperar(
+      b.commit(),
+      Msg('Liberando…', '${p.nome.isEmpty ? p.email : p.nome} já pode usar o Arion'),
+    );
   }
 
   Future<void> recusarPedido(PedidoAcesso p) =>
-      _semEsperar(_db.collection('pedidos').doc(p.email).delete());
+      _semEsperar(
+        _db.collection('pedidos').doc(p.email).delete(),
+        const Msg('Recusando…', 'Pedido recusado'),
+      );
 
   Future<File> _prefsFile() async {
     final dir = await getApplicationDocumentsDirectory();
@@ -459,6 +471,37 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
     return true;
   }
 
+  // ---------------- ações com aviso ----------------
+
+  static const _salvo = Msg('Salvando…', 'Salvo');
+
+  /// Faz [f] e manda já p/ a nuvem o que ela mudou, com um aviso só na tela.
+  /// Sem isto a mudança sobe calada (tom, capo, velocidade, ordem...).
+  Future<Resultado> acao(Msg m, VoidCallback f) => avisos.emLote(m, () {
+    f();
+    _flush();
+  });
+
+  void excluirMusica(Song s) => _excluir(s.title, 'excluída', () => app.deleteSong(s.id));
+
+  void excluirRepertorio(Setlist sl) =>
+      _excluir(sl.name, 'excluído', () => app.deleteSetlist(sl.id));
+
+  void _excluir(String nome, String feito, VoidCallback Function() f) {
+    late final VoidCallback volta;
+    acao(
+      Msg(
+        'Excluindo “$nome”…',
+        '“$nome” foi $feito',
+        desfazer: () => acao(
+          Msg('Trazendo “$nome” de volta…', '“$nome” está de volta'),
+          () => volta(),
+        ),
+      ),
+      () => volta = f(),
+    );
+  }
+
   // ---------------- grupos ----------------
 
   void _ouvirGrupos() {
@@ -533,17 +576,22 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
     try {
       // espera o servidor: antes as leituras do grupo saíam antes dele
       // existir lá e voltavam "permission denied"
-      await ref.set({
+      final f = ref.set({
         'nome': nomeGrupo,
         'dono': eu,
         'membros': [eu],
         'pessoal': pessoal,
         'criadoEm': FieldValue.serverTimestamp(),
       });
-    } catch (e) {
-      erro = 'Não deu para criar o grupo (precisa de internet): $e';
-      notifyListeners();
-      return;
+      avisos.acompanhar(
+        f,
+        pessoal
+            ? const Msg.calado('Criar a sua biblioteca na nuvem')
+            : Msg('Criando o grupo…', 'Grupo “$nomeGrupo” criado'),
+      );
+      await f;
+    } catch (_) {
+      return; // o aviso na tela já diz o que houve
     }
     final novo = Grupo(ref.id, nomeGrupo, eu, [eu], pessoal: pessoal);
     if (grupo == null) {
@@ -592,6 +640,7 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
 
   void escolherGrupo(Grupo g) {
     if (grupo?.id == g.id) return;
+    avisos.semDesfazer();
     if (grupo != null) {
       _flush();
       app.esquecer(songs: Set.of(_songsNaNuvem), setlists: Set.of(_setsNaNuvem));
@@ -608,7 +657,10 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> renomearGrupo(Grupo g, String novoNome) async {
     final n = novoNome.trim();
     if (n.isEmpty || g.dono != eu) return;
-    await _semEsperar(_ref(g).update({'nome': n}));
+    await _semEsperar(
+      _ref(g).update({'nome': n}),
+      const Msg('Renomeando…', 'Nome do grupo mudado'),
+    );
   }
 
   /// Só o dono; a biblioteca pessoal não se apaga.
@@ -618,25 +670,37 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
       final minha = grupos.where((x) => x.pessoal && x.dono == eu).firstOrNull;
       if (minha != null) escolherGrupo(minha);
     }
-    await _semEsperar(_ref(g).update({'apagado': true}));
+    await _semEsperar(
+      _ref(g).update({'apagado': true}),
+      Msg(
+        'Apagando “${g.nome}”…',
+        'Grupo “${g.nome}” apagado',
+        desfazer: () => _semEsperar(
+          _ref(g).update({'apagado': false}),
+          Msg('Trazendo “${g.nome}” de volta…', '“${g.nome}” está de volta'),
+        ),
+      ),
+    );
   }
 
   Future<void> convidar(String email, [Grupo? em]) async {
     final g = em ?? grupo;
     final e = email.trim().toLowerCase();
     if (g == null || e.isEmpty || g.membros.contains(e)) return;
-    // convidar libera a pessoa p/ usar a nuvem (ver "liberação")
-    await _semEsperar(
-      _db.collection('liberados').doc(e).set({
-        'por': eu,
-        'em': FieldValue.serverTimestamp(),
-      }),
-    );
-    await _semEsperar(
-      _ref(g).update({
-        'membros': FieldValue.arrayUnion([e]),
-      }),
-    );
+    await avisos.emLote(Msg('Adicionando $e…', '$e entrou em ${g.nome}'), () {
+      // convidar libera a pessoa p/ usar a nuvem (ver "liberação")
+      _semEsperar(
+        _db.collection('liberados').doc(e).set({
+          'por': eu,
+          'em': FieldValue.serverTimestamp(),
+        }),
+      );
+      _semEsperar(
+        _ref(g).update({
+          'membros': FieldValue.arrayUnion([e]),
+        }),
+      );
+    });
   }
 
   Future<void> remover(String email, [Grupo? em]) async {
@@ -646,21 +710,24 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
       _ref(g).update({
         'membros': FieldValue.arrayRemove([email]),
       }),
+      Msg('Tirando do grupo…', '${nomeDe(email)} saiu de ${g.nome}'),
     );
   }
 
   /// Quem pode editar TODAS as minhas músicas e repertórios sem pedir.
   Future<void> setConfianca(List<String> emails, [Grupo? em]) async {
     if (user == null) return;
-    // vale p/ o acervo geral e p/ o grupo
-    await _semEsperar(
-      _db.collection('confianca').doc(eu).set({'editores': emails}),
-    );
     final g = em ?? grupo;
-    if (g == null) return;
-    await _semEsperar(
-      _ref(g).collection('confianca').doc(eu).set({'editores': emails}),
-    );
+    // vale p/ o acervo geral e p/ o grupo
+    await avisos.emLote(_salvo, () {
+      _semEsperar(
+        _db.collection('confianca').doc(eu).set({'editores': emails}),
+      );
+      if (g == null) return;
+      _semEsperar(
+        _ref(g).collection('confianca').doc(eu).set({'editores': emails}),
+      );
+    });
   }
 
   /// Quem eu deixei editar tudo meu neste grupo.
@@ -697,8 +764,16 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
     List<Song> doAcervo,
     Set<String> ja,
   ) async {
-    for (final v in doAcervo) {
-      if (ja.contains(v.id)) continue;
+    final novas = doAcervo.where((v) => !ja.contains(v.id)).toList();
+    if (novas.isEmpty) return;
+    await acao(
+      Msg('Adicionando ao grupo…', '${novas.length} música(s) no grupo'),
+      () => _porNoGrupo(g, novas),
+    );
+  }
+
+  void _porNoGrupo(Grupo g, List<Song> novas) {
+    for (final v in novas) {
       final c = v.copy()
         ..id = ChordEngine.uid()
         ..dono = ''
@@ -733,7 +808,7 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
           'acao': 'criou',
           'resumo': const <String>[],
         });
-      await _semEsperar(b.commit());
+      _semEsperar(b.commit());
     }
   }
 
@@ -741,16 +816,20 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> tirarDoGrupo(Grupo g, Song s) async {
     if (s.dono != eu) return;
     if (grupo?.id == g.id) {
-      app.deleteSong(s.id);
+      excluirMusica(s);
       return;
     }
+    final ref = _ref(g).collection('musicas').doc(s.id);
     await _semEsperar(
-      _ref(g).collection('musicas').doc(s.id).update({
-        'apagada': true,
-        'apagadaPor': eu,
-        'apagadaPorNome': nome,
-        'updatedAt': DateTime.now().toIso8601String(),
-      }),
+      ref.update(_apagada()),
+      Msg(
+        'Tirando “${s.title}” do grupo…',
+        '“${s.title}” saiu do grupo',
+        desfazer: () => _semEsperar(
+          ref.update(_viva()),
+          Msg('Trazendo “${s.title}” de volta…', '“${s.title}” voltou para o grupo'),
+        ),
+      ),
     );
   }
 
@@ -916,6 +995,7 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
     app.touch();
     await _semEsperar(
       _g.collection('musicas').doc(s.id).update({'editores': emails}),
+      _salvo,
     );
   }
 
@@ -925,6 +1005,7 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
     app.touch();
     await _semEsperar(
       _g.collection('repertorios').doc(sl.id).update({'editores': emails}),
+      _salvo,
     );
   }
 
@@ -992,6 +1073,7 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
           ...sl.toJson(),
           'apagada': false,
         }),
+        Msg.calado('Salvar “${sl.name}”'),
       );
     }
     if (songs.isNotEmpty || sets.isNotEmpty) app.touch();
@@ -1027,37 +1109,54 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
       });
     _songsNaNuvem.add(s.id);
     _ultimaDaNuvem[s.id] = s.copy();
-    _semEsperar(b.commit());
+    _semEsperar(b.commit(), Msg.calado('Salvar “${s.title}”'));
   }
+
+  Map<String, dynamic> _apagada() => {
+    'apagada': true,
+    'apagadaPor': eu,
+    'apagadaPorNome': nome,
+    'updatedAt': DateTime.now().toIso8601String(),
+  };
+
+  Map<String, dynamic> _viva() => {
+    'apagada': false,
+    'updatedAt': DateTime.now().toIso8601String(),
+  };
+
+  /// Excluídos antes de a última mudança subir: o desfazer manda ela também.
+  final Set<String> _mudouAntes = {};
 
   void _onLocalDelete(String kind, String id) {
     if (!ativa) return;
+    // a mudança na fila subiria depois da exclusão e traria de volta
+    final naFila = kind == 'song' ? _pendSongs.remove(id) : _pendSets.remove(id);
+    if (naFila != null) _mudouAntes.add(id);
     final col = kind == 'song' ? 'musicas' : 'repertorios';
     final naNuvem = kind == 'song'
         ? _songsNaNuvem.contains(id)
         : _setsNaNuvem.contains(id);
     if (!naNuvem) return;
+    _semEsperar(_g.collection(col).doc(id).update(_apagada()));
+  }
+
+  void _onLocalRestore(String kind, String id) {
+    if (!ativa) return;
+    final song = kind == 'song';
+    final naNuvem = (song ? _songsNaNuvem : _setsNaNuvem).contains(id);
+    if (_mudouAntes.remove(id) || !naNuvem) {
+      song ? _onLocalSong(app.songById(id)!) : _onLocalSetlist(app.setlistById(id)!);
+      return;
+    }
     _semEsperar(
-      _g.collection(col).doc(id).update({
-        'apagada': true,
-        'apagadaPor': eu,
-        'apagadaPorNome': nome,
-        'updatedAt': DateTime.now().toIso8601String(),
-      }),
+      _g.collection(song ? 'musicas' : 'repertorios').doc(id).update(_viva()),
     );
   }
 
-  /// Não espera o servidor (offline a escrita fica na fila do Firestore);
-  /// erro de permissão aparece na tela e a versão da nuvem volta.
-  Future<void> _semEsperar(Future<void> f) async {
-    unawaited(
-      f.catchError((Object e) {
-        erro = e is FirebaseException && e.code == 'permission-denied'
-            ? 'Sem permissão para essa mudança — ela foi desfeita.'
-            : '$e';
-        notifyListeners();
-      }),
-    );
+  /// Não espera o servidor (offline a escrita fica na fila do Firestore): o
+  /// aviso na tela acompanha. Sem [m] só aparece se falhar.
+  Future<void> _semEsperar(Future<void> f, [Msg? m]) async {
+    unawaited(avisos.acompanhar(f, m));
   }
 
   // ---------------- da nuvem p/ cá ----------------
@@ -1125,6 +1224,11 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
 
   List<Sugestao> get minhas => sugestoes.where((x) => x.por == eu).toList();
 
+  static const msgSugestao = Msg(
+    'Enviando a sugestão…',
+    'Sugestão enviada. O dono da música decide se aceita.',
+  );
+
   Future<void> sugerir(Song proposta, {String nota = ''}) async {
     if (!ativa) return;
     final atual = app.songById(proposta.id);
@@ -1141,6 +1245,7 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
         'em': FieldValue.serverTimestamp(),
         'status': 'pendente',
       }),
+      msgSugestao,
     );
   }
 
@@ -1154,13 +1259,15 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
       ..editores = List.of(atual.editores)
       ..versao = atual.versao
       ..updatedAt = DateTime.now();
-    app.applyCloudSong(nova, forcar: true);
-    _gravarSong(
-      nova,
-      acao: 'aceitou sugestão de ${x.porNome.isNotEmpty ? x.porNome : x.por}',
-    );
-    app.touch();
-    await _decidir(x, 'aceita');
+    await avisos.emLote(const Msg('Aceitando…', 'Sugestão aceita'), () {
+      app.applyCloudSong(nova, forcar: true);
+      _gravarSong(
+        nova,
+        acao: 'aceitou sugestão de ${x.porNome.isNotEmpty ? x.porNome : x.por}',
+      );
+      app.touch();
+      _decidir(x, 'aceita');
+    });
   }
 
   Future<void> recusar(Sugestao x, {String motivo = ''}) =>
@@ -1175,6 +1282,7 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
           'decididoEm': FieldValue.serverTimestamp(),
           'motivo': motivo,
         }),
+        const Msg('Recusando…', 'Sugestão recusada'),
       );
 
   Future<void> cancelar(Sugestao x) => _semEsperar(
@@ -1182,6 +1290,7 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
       'status': 'cancelada',
       'decididoEm': FieldValue.serverTimestamp(),
     }),
+    const Msg('Retirando…', 'Sugestão retirada'),
   );
 
   // ---------------- versões ----------------
@@ -1207,9 +1316,14 @@ class CloudState extends ChangeNotifier with WidgetsBindingObserver {
       ..editores = List.of(atual.editores)
       ..versao = atual.versao
       ..updatedAt = DateTime.now();
-    app.applyCloudSong(s, forcar: true);
-    _gravarSong(s, acao: 'voltou para a versão ${v.n}');
-    app.touch();
+    avisos.emLote(
+      Msg('Voltando para a revisão ${v.n}…', '“${s.title}” voltou para a revisão ${v.n}'),
+      () {
+        app.applyCloudSong(s, forcar: true);
+        _gravarSong(s, acao: 'voltou para a versão ${v.n}');
+        app.touch();
+      },
+    );
   }
 
   // Com a tela apagada/app em segundo plano o Android corta a rede; ao voltar,

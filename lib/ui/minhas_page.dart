@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../core/avisos.dart';
 import '../cloud/cloud_state.dart';
 import '../core/chord_engine.dart';
 import '../core/liturgia.dart';
@@ -113,9 +114,12 @@ class _MinhasMusicasPageState extends State<MinhasMusicasPage> {
               MaterialPageRoute(builder: (_) => SongEditPage(songId: s.id)),
             );
           } else if (v == 'dup') {
-            st.duplicateSong(s);
+            cloud.acao(
+              Msg('Duplicando…', 'Cópia de “${s.title}” criada'),
+              () => st.duplicateSong(s),
+            );
           } else if (v == 'del') {
-            _apagar(st, s);
+            _apagar(cloud, s);
           }
         },
         itemBuilder: (_) => [
@@ -131,7 +135,7 @@ class _MinhasMusicasPageState extends State<MinhasMusicasPage> {
     );
   }
 
-  void _apagar(AppState st, Song s) {
+  void _apagar(CloudState cloud, Song s) {
     showDialog(
       context: context,
       builder: (_) => AlertDialog(
@@ -142,7 +146,7 @@ class _MinhasMusicasPageState extends State<MinhasMusicasPage> {
           FilledButton(
             onPressed: () {
               Navigator.pop(context);
-              st.deleteSong(s.id);
+              cloud.excluirMusica(s);
             },
             child: const Text('Excluir'),
           ),

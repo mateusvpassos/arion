@@ -9,6 +9,7 @@ import 'live/live_follower.dart';
 import 'live/live_session.dart';
 import 'ui/library_page.dart';
 import 'ui/tema.dart';
+import 'ui/widgets/avisos_tela.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -57,6 +58,7 @@ class MyApp extends StatelessWidget {
             title: 'Arion',
             debugShowCheckedModeBanner: false,
             theme: Tema.de(st.settings.seedColor, st.settings.dark),
+            builder: (_, child) => AvisosTela(child: child!),
             home: const LiveFollower(child: LibraryPage()),
           );
         },

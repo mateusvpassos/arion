@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import '../core/avisos.dart';
 import '../core/chord_engine.dart';
 import '../core/diff.dart';
 import '../core/validar.dart';
@@ -47,7 +48,7 @@ class AcervoState extends ChangeNotifier {
   final Map<String, Song> _ultima = {};
   String _quem = '';
 
-  FirebaseFirestore get _db => FirebaseFirestore.instance;
+  FirebaseFirestore get _db => cloud.db;
   CollectionReference<Map<String, dynamic>> get _col =>
       _db.collection('acervo');
   String get eu => cloud.eu;
@@ -227,13 +228,9 @@ class AcervoState extends ChangeNotifier {
     _userMudou();
   }
 
-  Future<void> _semEsperar(Future<void> f) async {
-    unawaited(f.catchError((Object e) {
-      erro = e is FirebaseException && e.code == 'permission-denied'
-          ? 'Sem permissão para essa mudança no acervo.'
-          : '$e';
-      notifyListeners();
-    }));
+  /// O aviso na tela acompanha; sem [m] só aparece se falhar.
+  Future<void> _semEsperar(Future<void> f, [Msg? m]) async {
+    unawaited(avisos.acompanhar(f, m));
   }
 
   // ---------------- obras e versões ----------------
@@ -277,8 +274,11 @@ class AcervoState extends ChangeNotifier {
   bool souDono(Song s) => s.dono == eu;
 
   /// Grava a versão + um retrato no histórico (revisões), no mesmo lote.
-  void salvar(Song s, {String? acao}) {
-    if (!ligado) return;
+  void salvar(Song s, {String? acao, Msg? msg}) {
+    if (!ligado) {
+      avisos.erro('Não salvei no acervo: entre com o Google primeiro.');
+      return;
+    }
     final antes = _ultima[s.id];
     final nova = !musicas.containsKey(s.id);
     final out = s.copy()
@@ -305,7 +305,10 @@ class AcervoState extends ChangeNotifier {
     musicas[out.id] = out;
     _ultima[out.id] = out.copy();
     notifyListeners();
-    _semEsperar(b.commit());
+    _semEsperar(
+      b.commit(),
+      msg ?? Msg('Salvando “${s.title}”…', '“${s.title}” foi salva no acervo'),
+    );
   }
 
   void apagar(Song s) {
@@ -332,7 +335,12 @@ class AcervoState extends ChangeNotifier {
   /// Publica uma música da biblioteca no acervo (vira a "Original" de uma
   /// obra nova, ou uma versão nova de [obra]). A da biblioteca passa a
   /// apontar p/ ela.
-  Song publicar(Song local, {String nomeVersao = '', String obra = ''}) {
+  Song publicar(
+    Song local, {
+    String nomeVersao = '',
+    String obra = '',
+    Msg? msg,
+  }) {
     // a mesma música, minha e idêntica, já está lá: liga a ela em vez de
     // criar outra
     if (obra.isEmpty) {
@@ -362,7 +370,7 @@ class AcervoState extends ChangeNotifier {
       ..versao = 0
       ..notes = local.notes
       ..scrollSpeed = 0;
-    salvar(v, acao: 'publicou');
+    salvar(v, acao: 'publicou', msg: msg);
     final pub = musicas[id]!;
     local
       ..baseId = id
@@ -381,7 +389,11 @@ class AcervoState extends ChangeNotifier {
       ..donoNome = ''
       ..editores = []
       ..versao = 0;
-    salvar(v, acao: 'criou a versão "$nomeVersao" a partir de "${rotulo(base)}"');
+    salvar(
+      v,
+      acao: 'criou a versão "$nomeVersao" a partir de "${rotulo(base)}"',
+      msg: Msg('Criando a versão…', 'Versão “$nomeVersao” criada'),
+    );
     return musicas[v.id]!;
   }
 
@@ -398,7 +410,10 @@ class AcervoState extends ChangeNotifier {
       // já está no acervo, só liga a cópia a ele.
       final ja = musicas[s.id];
       if (ja == null) {
-        publicar(s);
+        publicar(
+          s,
+          msg: Msg.calado('“${s.title}” está nas suas músicas, mas não entrou no acervo'),
+        );
         continue;
       }
       s
@@ -489,24 +504,26 @@ class AcervoState extends ChangeNotifier {
       'nota': nota,
       'em': FieldValue.serverTimestamp(),
       'status': 'pendente',
-    }));
+    }), CloudState.msgSugestao);
   }
 
   Future<void> aceitar(Sugestao x) async {
     final atual = musicas[x.songId];
     if (atual == null || !podeEditar(atual)) return;
-    salvar(
-      x.song.copy()
-        ..id = atual.id
-        ..obra = atual.obra
-        ..nomeVersao = atual.nomeVersao
-        ..dono = atual.dono
-        ..donoNome = atual.donoNome
-        ..editores = List.of(atual.editores)
-        ..versao = atual.versao,
-      acao: 'aceitou sugestão de ${x.porNome.isNotEmpty ? x.porNome : x.por}',
-    );
-    await _decidir(x, 'aceita');
+    await avisos.emLote(const Msg('Aceitando…', 'Sugestão aceita'), () {
+      salvar(
+        x.song.copy()
+          ..id = atual.id
+          ..obra = atual.obra
+          ..nomeVersao = atual.nomeVersao
+          ..dono = atual.dono
+          ..donoNome = atual.donoNome
+          ..editores = List.of(atual.editores)
+          ..versao = atual.versao,
+        acao: 'aceitou sugestão de ${x.porNome.isNotEmpty ? x.porNome : x.por}',
+      );
+      _decidir(x, 'aceita');
+    });
   }
 
   Future<void> recusar(Sugestao x, {String motivo = ''}) =>
@@ -519,13 +536,13 @@ class AcervoState extends ChangeNotifier {
         'decididoPorNome': cloud.nome,
         'decididoEm': FieldValue.serverTimestamp(),
         'motivo': motivo,
-      }));
+      }), const Msg('Recusando…', 'Sugestão recusada'));
 
   Future<void> cancelar(Sugestao x) =>
       _semEsperar(_db.collection('acervoSugestoes').doc(x.id).update({
         'status': 'cancelada',
         'decididoEm': FieldValue.serverTimestamp(),
-      }));
+      }), const Msg('Retirando…', 'Sugestão retirada'));
 
   // ---------------- revisões e permissões ----------------
 
@@ -551,6 +568,7 @@ class AcervoState extends ChangeNotifier {
         ..editores = List.of(atual.editores)
         ..versao = atual.versao,
       acao: 'voltou para a revisão ${v.n}',
+      msg: Msg('Voltando para a revisão ${v.n}…', '“${atual.title}” voltou para a revisão ${v.n}'),
     );
   }
 
@@ -558,7 +576,10 @@ class AcervoState extends ChangeNotifier {
     if (!souDono(s)) return;
     s.editores = List.of(emails);
     notifyListeners();
-    await _semEsperar(_col.doc(s.id).update({'editores': emails}));
+    await _semEsperar(
+      _col.doc(s.id).update({'editores': emails}),
+      const Msg('Salvando…', 'Salvo'),
+    );
   }
 
   @override

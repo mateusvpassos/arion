@@ -2,7 +2,7 @@
 class AuditEvent {
   final DateTime at;
   final String
-  action; // criou, editou, excluiu, duplicou, importou, sincronizou
+  action; // criou, editou, excluiu, restaurou, duplicou, importou, sincronizou
   final String entity; // musica, repertorio, config, backup
   final String entityId;
   final String title;

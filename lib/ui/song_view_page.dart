@@ -4,6 +4,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+import '../core/avisos.dart';
 import '../cloud/acervo.dart';
 import '../cloud/acervo_page.dart';
 import '../cloud/cloud_state.dart';
@@ -602,25 +603,25 @@ class _SongViewPageState extends State<SongViewPage>
                           ? '${_idx + 1}. '
                           : '';
                       if (v == 'pdf') {
-                        PdfExport.printOrShare(
+                        avisos.executar('Gerando o PDF', () => PdfExport.printOrShare(
                           shown,
                           colorArgb: strong.toARGB32(),
                           namePrefix: prefix,
-                        );
+                        ));
                       }
                       if (v == 'img') {
-                        ImageExport.shareImage(
+                        avisos.executar('Gerando a imagem', () => ImageExport.shareImage(
                           shown,
                           chordColor: strong,
                           namePrefix: prefix,
-                        );
+                        ));
                       }
                       if (v == 'docx') {
-                        DocxExport.shareSong(
+                        avisos.executar('Gerando o Word', () => DocxExport.shareSong(
                           shown,
                           chordColor: strong,
                           namePrefix: prefix,
-                        );
+                        ));
                       }
                       st.logEvent(
                         'exportou',
@@ -643,7 +644,11 @@ class _SongViewPageState extends State<SongViewPage>
                       icon: const Icon(Icons.library_add_outlined),
                       tooltip: 'Adicionar às minhas músicas',
                       onPressed: () {
-                        final c = acervo.puxar(base);
+                        late final Song c;
+                        context.read<CloudState>().acao(
+                          Msg('Adicionando…', '“${base.title}” está nas suas músicas'),
+                          () => c = acervo.puxar(base),
+                        );
                         Navigator.pushReplacement(
                           context,
                           MaterialPageRoute(
@@ -888,18 +893,22 @@ class _SongViewPageState extends State<SongViewPage>
               ),
             );
           case 'pub':
-            a.publicar(base);
-            _aviso('"${base.title}" publicada no acervo geral');
+            avisos.emLote(
+              Msg('Publicando “${base.title}”…', '“${base.title}” foi publicada no acervo geral'),
+              () => a.publicar(base),
+            );
           case 'nova':
             final nome = await _pedirNome('Publicar como nova versão',
                 'Nome da versão (ex.: Versão ${c.grupo?.nome ?? 'nossa'}, Simplificada)');
             if (nome == null || nome.isEmpty) return;
             if (a.temVersaoChamada(AcervoState.obraDe(origem!), nome)) {
-              _aviso('Já existe uma versão chamada “$nome”. Escolha outro nome.');
+              avisos.erro('Já existe uma versão chamada “$nome”. Escolha outro nome.');
               return;
             }
-            a.publicar(base, nomeVersao: nome, obra: AcervoState.obraDe(origem));
-            _aviso('Nova versão "$nome" publicada no acervo');
+            avisos.emLote(
+              Msg('Publicando a versão…', 'Versão “$nome” publicada no acervo'),
+              () => a.publicar(base, nomeVersao: nome, obra: AcervoState.obraDe(origem)),
+            );
         }
       },
       itemBuilder: (_) => [
@@ -994,8 +1003,10 @@ class _SongViewPageState extends State<SongViewPage>
           FilledButton.tonal(
             onPressed: context.read<CloudState>().podeEditarSong(base)
                 ? () {
-                    a.atualizarDoAcervo(base);
-                    _aviso('Atualizada com a versão do acervo');
+                    context.read<CloudState>().acao(
+                      const Msg('Atualizando…', 'Atualizada com a versão do acervo'),
+                      () => a.atualizarDoAcervo(base),
+                    );
                   }
                 : null,
             child: const Text('Atualizar'),
@@ -1004,9 +1015,6 @@ class _SongViewPageState extends State<SongViewPage>
       ),
     );
   }
-
-  void _aviso(String t) =>
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
 
   Future<String?> _pedirNome(String titulo, String dica) {
     final ctrl = TextEditingController();

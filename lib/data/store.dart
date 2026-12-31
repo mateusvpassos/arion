@@ -41,6 +41,9 @@ class AppState extends ChangeNotifier {
   /// Exclusão feita aqui: ('song' | 'setlist', id).
   final List<void Function(String kind, String id)> localDeleteHooks = [];
 
+  /// Exclusão desfeita aqui: ('song' | 'setlist', id).
+  final List<void Function(String kind, String id)> localRestoreHooks = [];
+
   /// Grupo da nuvem ligado: ela é quem leva as edições aos outros (com
   /// permissão); a sessão ao vivo passa a só sincronizar a navegação.
   bool cloudAtiva = false;
@@ -59,6 +62,12 @@ class AppState extends ChangeNotifier {
 
   void _emitDelete(String kind, String id) {
     for (final h in localDeleteHooks) {
+      h(kind, id);
+    }
+  }
+
+  void _emitRestore(String kind, String id) {
+    for (final h in localRestoreHooks) {
       h(kind, id);
     }
   }
@@ -299,8 +308,14 @@ class AppState extends ChangeNotifier {
     _emitSong(s);
   }
 
-  void deleteSong(String id) {
+  /// Devolve como desfazer: a música volta no lugar, também nos repertórios.
+  VoidCallback deleteSong(String id) {
     final s = songById(id);
+    final lugar = songs.indexWhere((x) => x.id == id);
+    final nosRepertorios = {
+      for (final sl in setlists)
+        if (sl.songIds.contains(id)) sl.id: sl.songIds.indexOf(id),
+    };
     final usada = setlists.where((sl) => sl.songIds.contains(id)).toList();
     songs.removeWhere((x) => x.id == id);
     deleted['song:$id'] = DateTime.now();
@@ -320,6 +335,22 @@ class AppState extends ChangeNotifier {
       ],
     );
     touch();
+    return () {
+      if (s == null || songById(id) != null) return;
+      s.updatedAt = DateTime.now(); // vence a exclusão que já foi p/ fora
+      songs.insert(lugar.clamp(0, songs.length), s);
+      deleted.remove('song:$id');
+      _songSnaps[id] = _snapOf(s);
+      nosRepertorios.forEach((slId, i) {
+        final sl = setlistById(slId);
+        if (sl == null || sl.songIds.contains(id)) return;
+        sl.songIds.insert(i.clamp(0, sl.songIds.length), id);
+        _setSnaps[slId] = _snapOfSet(sl);
+      });
+      _log('restaurou', 'musica', s.title, id: id);
+      touch();
+      _emitRestore('song', id);
+    };
   }
 
   Song duplicateSong(Song s) {
@@ -397,8 +428,10 @@ class AppState extends ChangeNotifier {
     return c;
   }
 
-  void deleteSetlist(String id) {
-    final sl = setlists.where((s) => s.id == id).firstOrNull;
+  /// Devolve como desfazer.
+  VoidCallback deleteSetlist(String id) {
+    final sl = setlistById(id);
+    final lugar = setlists.indexWhere((s) => s.id == id);
     setlists.removeWhere((s) => s.id == id);
     deleted['setlist:$id'] = DateTime.now();
     _emitDelete('setlist', id);
@@ -411,6 +444,16 @@ class AppState extends ChangeNotifier {
       details: [if (sl != null) '${sl.songIds.length} música(s) na lista'],
     );
     touch();
+    return () {
+      if (sl == null || setlistById(id) != null) return;
+      sl.updatedAt = DateTime.now();
+      setlists.insert(lugar.clamp(0, setlists.length), sl);
+      deleted.remove('setlist:$id');
+      _setSnaps[id] = _snapOfSet(sl);
+      _log('restaurou', 'repertorio', sl.name, id: id);
+      touch();
+      _emitRestore('setlist', id);
+    };
   }
 
   void updateSettings(void Function(AppSettings) fn) {

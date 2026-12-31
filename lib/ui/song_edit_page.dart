@@ -1,6 +1,7 @@
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../core/avisos.dart';
 import '../cloud/acervo.dart';
 import '../cloud/cloud_state.dart';
 import '../core/chord_engine.dart';
@@ -248,18 +249,17 @@ class _SongEditPageState extends State<SongEditPage> {
         await context.read<CloudState>().sugerir(_song, nota: nota);
       }
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Sugestão enviada — $_donoNome decide se aceita'),
-        ),
-      );
       Navigator.pop(context);
       return;
     }
     if (widget.acervo != null) {
       context.read<AcervoState>().salvar(_song);
     } else {
-      context.read<AppState>().upsertSong(_song);
+      final st = context.read<AppState>();
+      context.read<CloudState>().acao(
+        Msg('Salvando “${_song.title}”…', '“${_song.title}” foi salva'),
+        () => st.upsertSong(_song),
+      );
     }
     Navigator.pop(context);
   }

@@ -1,4 +1,5 @@
 import '../cloud/cloud_config.dart';
+import '../core/avisos.dart';
 import '../cloud/cloud_page.dart';
 import '../cloud/cloud_state.dart';
 import 'package:flutter/material.dart';
@@ -285,10 +286,14 @@ class SettingsPage extends StatelessWidget {
         ],
       ),
     );
-    if (ok != true || !await c.pedirExclusao() || !context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Pedido de exclusão enviado. Você saiu da conta.')),
-    );
+    if (ok != true) return;
+    var enviou = false;
+    await avisos.executar('Enviando o pedido', () async => enviou = await c.pedirExclusao());
+    if (enviou) {
+      avisos.ok('Pedido de exclusão enviado. Você saiu da conta.');
+    } else {
+      avisos.erro(c.erro ?? 'Não deu para pedir a exclusão.');
+    }
   }
 
   void _export(BuildContext context, AppState st) async {
@@ -343,13 +348,9 @@ class SettingsPage extends StatelessWidget {
     if (res == null || ctrl.text.trim().isEmpty) return;
     try {
       final n = st.importJson(ctrl.text, replace: res == 'replace');
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('$n músicas importadas')));
+      avisos.ok('$n músicas importadas');
     } catch (_) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('JSON inválido')));
+      avisos.erro('Não importei: o texto colado não é um backup do Arion.');
     }
   }
 

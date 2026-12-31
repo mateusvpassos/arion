@@ -18,6 +18,7 @@ class _AuditPageState extends State<AuditPage> {
     'criou': Icons.add_circle_outline,
     'editou': Icons.edit_outlined,
     'excluiu': Icons.delete_outline,
+    'restaurou': Icons.restore_from_trash_outlined,
     'duplicou': Icons.copy_all_outlined,
     'importou': Icons.download_outlined,
     'exportou': Icons.ios_share,

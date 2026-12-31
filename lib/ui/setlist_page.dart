@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../core/avisos.dart';
 import '../cloud/acervo.dart';
 import '../cloud/cloud_state.dart';
 import '../cloud/permissions_sheet.dart';
@@ -93,8 +94,10 @@ class SetlistPage extends StatelessWidget {
                   lastDate: DateTime(2100),
                 );
                 if (d != null) {
-                  sl.date = d;
-                  st.upsertSetlist(sl);
+                  cloud.acao(const Msg('Salvando…', 'Data salva'), () {
+                    sl.date = d;
+                    st.upsertSetlist(sl);
+                  });
                 }
               },
             ),
@@ -122,21 +125,21 @@ class SetlistPage extends StatelessWidget {
               final cor = _strong(st.settings.seedColor);
               final cifras = _noTomDoRepertorio(sl, songs);
               if (v == 'img') {
-                ImageExport.shareSetlist(
+                avisos.executar('Gerando a imagem', () => ImageExport.shareSetlist(
                   sl.name,
                   cifras.map((s) => s.title).toList(),
                   chordColor: cor,
-                );
+                ));
               } else if (v == 'txt') {
-                TextExport.shareSetlistLyrics(sl.name, cifras);
+                avisos.executar('Gerando as letras', () => TextExport.shareSetlistLyrics(sl.name, cifras));
               } else if (v == 'pdf') {
-                PdfExport.printSetlist(
+                avisos.executar('Gerando o PDF', () => PdfExport.printSetlist(
                   sl.name,
                   cifras,
                   colorArgb: cor.toARGB32(),
-                );
+                ));
               } else if (v == 'docx') {
-                DocxExport.shareSetlist(sl.name, cifras, chordColor: cor);
+                avisos.executar('Gerando o Word', () => DocxExport.shareSetlist(sl.name, cifras, chordColor: cor));
               }
               st.logEvent(
                 'exportou',
@@ -240,8 +243,7 @@ class SetlistPage extends StatelessWidget {
                             IconButton(
                               icon: const Icon(Icons.remove_circle_outline),
                               onPressed: () {
-                                sl.songIds.remove(s.id);
-                                st.upsertSetlist(sl);
+                                _tirar(context, st, sl, s);
                               },
                             ),
                             const Icon(Icons.drag_handle),
@@ -261,6 +263,31 @@ class SetlistPage extends StatelessWidget {
               );
             },
           );
+  }
+
+  void _tirar(BuildContext context, AppState st, Setlist sl, Song s) {
+    final cloud = context.read<CloudState>();
+    final lugar = sl.songIds.indexOf(s.id);
+    cloud.acao(
+      Msg(
+        'Tirando “${s.title}”…',
+        '“${s.title}” saiu do repertório',
+        desfazer: () => cloud.acao(
+          Msg('Trazendo “${s.title}” de volta…', '“${s.title}” voltou para o repertório'),
+          () {
+            // a nuvem pode ter trocado o objeto nesse meio tempo
+            final atual = st.setlistById(sl.id);
+            if (atual == null || atual.songIds.contains(s.id)) return;
+            atual.songIds.insert(lugar.clamp(0, atual.songIds.length), s.id);
+            st.upsertSetlist(atual);
+          },
+        ),
+      ),
+      () {
+        sl.songIds.remove(s.id);
+        st.upsertSetlist(sl);
+      },
+    );
   }
 
   void _addSongs(BuildContext context, AppState st, Setlist sl) {

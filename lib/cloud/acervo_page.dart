@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../core/avisos.dart';
 import '../data/store.dart';
 import '../models/song.dart';
 import '../ui/song_edit_page.dart';
@@ -130,10 +131,10 @@ class _ObraPageState extends State<ObraPage> {
                       ? 'Puxar esta versão para o grupo ${cloud.grupo!.nome}'
                       : 'Puxar esta versão para a biblioteca'),
                   onPressed: () {
-                    final c = a.puxar(v);
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                      content: Text('"${c.title}" (${AcervoState.rotulo(v)}) está na biblioteca'),
-                    ));
+                    cloud.acao(
+                      Msg('Adicionando…', '“${v.title}” (${AcervoState.rotulo(v)}) está nas suas músicas'),
+                      () => a.puxar(v),
+                    );
                   },
                 ),
         ),
@@ -160,9 +161,7 @@ class _ObraPageState extends State<ObraPage> {
     );
     if (nome == null || nome.isEmpty || !context.mounted) return;
     if (a.temVersaoChamada(AcervoState.obraDe(base), nome)) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Já existe uma versão chamada “$nome”. Escolha outro nome.'),
-      ));
+      avisos.erro('Já existe uma versão chamada “$nome”. Escolha outro nome.');
       return;
     }
     final v = a.novaVersao(base, nome);

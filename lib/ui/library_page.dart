@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../core/avisos.dart';
 import '../core/chord_engine.dart';
 import '../cloud/acervo.dart';
 import '../cloud/acervo_page.dart' show ObraPage;
@@ -14,6 +15,7 @@ import '../live/live_session.dart';
 import '../models/song.dart';
 import 'minhas_page.dart';
 import 'song_view_page.dart';
+import 'widgets/avisos_tela.dart';
 import 'widgets/song_tile.dart';
 import 'song_edit_page.dart';
 import 'setlist_page.dart';
@@ -249,6 +251,7 @@ class _LibraryPageState extends State<LibraryPage>
       ),
       body: Column(
         children: [
+          const SemRespostaNuvem(),
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
             child: TextField(
@@ -378,9 +381,9 @@ class _LibraryPageState extends State<LibraryPage>
                           PopupMenuButton<String>(
                             onSelected: (op) {
                               if (op == 'add') {
-                                final c = a.puxar(v);
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text('"${c.title}" está nas suas músicas')),
+                                cloud.acao(
+                                  Msg('Adicionando…', '“${v.title}” está nas suas músicas'),
+                                  () => a.puxar(v),
                                 );
                               } else if (op == 'versoes') {
                                 Navigator.push(
@@ -478,11 +481,17 @@ class _LibraryPageState extends State<LibraryPage>
             ),
             trailing: PopupMenuButton<String>(
               onSelected: (v) {
-                if (v == 'dup') st.duplicateSetlist(sl);
+                final nuvem = context.read<CloudState>();
+                if (v == 'dup') {
+                  nuvem.acao(
+                    Msg('Duplicando…', 'Cópia de “${sl.name}” criada'),
+                    () => st.duplicateSetlist(sl),
+                  );
+                }
                 if (v == 'del') {
                   _confirmDelete(
                     'Excluir "${sl.name}"?',
-                    () => st.deleteSetlist(sl.id),
+                    () => nuvem.excluirRepertorio(sl),
                   );
                 }
               },
@@ -602,8 +611,12 @@ class _LibraryPageState extends State<LibraryPage>
       ),
     );
     if (name != null && name.trim().isNotEmpty) {
-      st.upsertSetlist(
-        Setlist(id: ChordEngine.uid(), name: name.trim(), date: data),
+      if (!mounted) return;
+      context.read<CloudState>().acao(
+        Msg('Criando “${name.trim()}”…', 'Repertório “${name.trim()}” criado'),
+        () => st.upsertSetlist(
+          Setlist(id: ChordEngine.uid(), name: name.trim(), date: data),
+        ),
       );
     }
   }
