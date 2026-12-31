@@ -46,3 +46,4 @@ app.*.map.json
 
 # client OAuth do PC (build: --dart-define-from-file=desktop_oauth.json)
 desktop_oauth.json
+repetidas-backup-*.json
