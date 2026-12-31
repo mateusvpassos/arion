@@ -28,10 +28,9 @@ test('sai só cópia idêntica, sem uso e nunca editada', async () => {
   const r = await acharRepetidas(db, 'eu@x.com');
   assert.equal(r.length, 1);
   assert.deepEqual(r[0].saem.map((d) => d.id).sort(), ['a', 'b', 'c']);
-  await apagar(db, r, 'eu@x.com', () => {});
+  await apagar(db, r, () => {});
   const q = await db.collection('acervo').get();
-  assert.deepEqual(q.docs.filter((d) => !d.data().apagada).map((d) => d.id).sort(),
+  assert.deepEqual(q.docs.map((d) => d.id).sort(),
     ['alheia', 'comVersao', 'editada', 'emUso', 'outroTom', 'v']);
-  assert.equal(q.docs.find((d) => d.id === 'b').data().sections, undefined);
   assert.equal((await acharRepetidas(db, 'eu@x.com')).length, 0);
 });

@@ -7,8 +7,9 @@
 //
 // Só sai cópia do dono, igual em tudo que o músico vê, nunca editada
 // (versao <= 1), que nenhuma música de grupo usa (baseId) e sem outra versão
-// ligada (obra). Vira lápide sem conteúdo: apagar o documento de vez não
-// avisaria os aparelhos que já têm a cópia guardada.
+// ligada (obra). Apaga o documento de vez: milhares de lápides seriam relidas
+// a cada abertura e gastariam a cota diária. Os aparelhos notam a falta porque
+// as cópias são recentes e entram na consulta "o que mudou".
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { initializeApp } from 'firebase-admin/app';
@@ -46,15 +47,13 @@ export async function acharRepetidas(db, dono) {
   }).filter((r) => r.saem.length);
 }
 
-export async function apagar(db, repetidas, dono, log = console.log) {
+export async function apagar(db, repetidas, log = console.log) {
   const l = repetidas.flatMap((r) => r.saem);
   for (let i = 0; i < l.length; i += 200) {
     const b = db.batch();
     // lastUpdateTime: se alguém editou a cópia depois da leitura, o lote falha
     for (const d of l.slice(i, i + 200)) {
       b.delete(d.ref, { lastUpdateTime: d.updateTime });
-      b.set(d.ref, { id: d.id, dono, apagada: true, apagadaPor: dono, apagadaPorNome: 'limpeza de repetidas',
-        updatedAt: new Date().toISOString() });
     }
     await b.commit();
     log(`apagadas ${Math.min(i + 200, l.length)} de ${l.length}`);
@@ -77,6 +76,6 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     const arq = `repetidas-backup-${Date.now()}.json`;
     writeFileSync(arq, JSON.stringify(reps.flatMap((r) => r.saem.map((d) => ({ id: d.id, dados: d.data() }))), null, 1));
     console.log(`Backup: ${arq}`);
-    await apagar(db, reps, dono);
+    await apagar(db, reps);
   } else if (total) console.log('Nada foi apagado. Rode de novo com --aplicar.');
 }
