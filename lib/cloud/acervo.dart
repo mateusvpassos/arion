@@ -127,11 +127,13 @@ class AcervoState extends ChangeNotifier {
   /// usando, isso gastava a cota diária do Firebase).
   Future<void> _ouvirMusicas(String quem) async {
     var desde = '';
+    final vistos = <String>{}; // vivas e apagadas
     try {
       final cache = await _col.get(const GetOptions(source: Source.cache));
       if (_quem != quem) return;
       for (final d in cache.docs) {
         final j = d.data();
+        vistos.add(d.id);
         final u = (j['updatedAt'] ?? '') as String;
         if (u.compareTo(desde) > 0) desde = u;
         if (j['apagada'] == true) continue;
@@ -147,12 +149,36 @@ class AcervoState extends ChangeNotifier {
     final corte = DateTime.tryParse(desde)
         ?.subtract(const Duration(days: 2))
         .toIso8601String();
+    if (_quem != quem) return;
+    _ouvirConsulta(quem, corte, vistos);
+  }
+
+  // O aparelho descarta documentos antigos quando a cópia guardada enche: aí
+  // "guardado + o que mudou" não é o acervo todo e músicas antigas sumiam da
+  // lista. Confere a quantidade com o servidor (1 leitura) e, se falta, lê tudo.
+  void _ouvirConsulta(String quem, String? corte, Set<String> vistos) {
     final Query<Map<String, dynamic>> consulta = corte == null
         ? _col
         : _col.where('updatedAt', isGreaterThan: corte);
-    if (_quem != quem) return;
-    _subs.add(consulta.snapshots().listen((q) {
+    var conferiu = corte == null;
+    late final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> sub;
+    Future<void> conferir() async {
+      conferiu = true;
+      try {
+        final n = (await _col.count().get()).count ?? 0;
+        if (_quem != quem || !_subs.contains(sub) || n <= vistos.length) return;
+        _subs.remove(sub);
+        await sub.cancel();
+        if (_quem == quem) _ouvirConsulta(quem, null, vistos);
+      } catch (_) {
+        conferiu = false; // sem internet: confere na próxima mudança
+      }
+    }
+
+    // com metadados: sem isto, "o servidor confirmou, nada mudou" não chega
+    sub = consulta.snapshots(includeMetadataChanges: true).listen((q) {
       for (final ch in q.docChanges) {
+        vistos.add(ch.doc.id);
         final j = ch.doc.data();
         if (j == null) continue;
         // na consulta "o que mudou", sair do filtro não é apagar
@@ -171,7 +197,9 @@ class AcervoState extends ChangeNotifier {
       _tentativas = 0;
       _publicarSozinho();
       notifyListeners();
-    }, onError: _onErro));
+      if (!conferiu && !q.metadata.isFromCache) conferir();
+    }, onError: _onErro);
+    _subs.add(sub);
   }
 
   int _tentativas = 0;
