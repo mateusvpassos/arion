@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../core/chord_engine.dart';
 import '../core/diff.dart';
+import '../core/validar.dart';
 import '../data/store.dart';
 import '../models/song.dart';
 import 'cloud_state.dart';
@@ -318,10 +319,36 @@ class AcervoState extends ChangeNotifier {
     }));
   }
 
+  /// A música que [x] repetiria, entre as minhas (biblioteca e acervo).
+  Song? minhaRepetida(Song x) => acharRepetida(x, [
+    ...app.songs.where((s) => s.dono.isEmpty || s.dono == eu),
+    ...musicas.values.where((s) => s.dono == eu),
+  ]);
+
+  /// A obra já tem versão com este nome?
+  bool temVersaoChamada(String obra, String nome) =>
+      versoesDaObra(obra).any((v) => limpo(rotulo(v)) == limpo(nome));
+
   /// Publica uma música da biblioteca no acervo (vira a "Original" de uma
   /// obra nova, ou uma versão nova de [obra]). A da biblioteca passa a
   /// apontar p/ ela.
   Song publicar(Song local, {String nomeVersao = '', String obra = ''}) {
+    // a mesma música, minha e idêntica, já está lá: liga a ela em vez de
+    // criar outra
+    if (obra.isEmpty) {
+      final igual = musicas.values
+          .where((s) =>
+              s.dono == eu && s.obra.isEmpty && mesmoConteudo(s, local))
+          .firstOrNull;
+      if (igual != null) {
+        local
+          ..baseId = igual.id
+          ..baseRev = igual.versao;
+        cloud.atualizarCampos(
+            local, {'baseId': igual.id, 'baseRev': igual.versao});
+        return igual;
+      }
+    }
     final id = musicas.containsKey(local.id) || obra.isNotEmpty
         ? ChordEngine.uid()
         : local.id;

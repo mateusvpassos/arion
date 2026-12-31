@@ -332,7 +332,14 @@ class AppState extends ChangeNotifier {
       ..versao = 0
       ..por = ''
       ..porNome = '';
-    c.title = '${s.title} (cópia)';
+    // duplicar de novo numera, p/ não ficarem duas com o mesmo nome
+    final base = s.title.replaceFirst(RegExp(r' \(cópia( \d+)?\)$'), '');
+    var n = 1;
+    String nome() => n == 1 ? '$base (cópia)' : '$base (cópia $n)';
+    while (songs.any((x) => x.title == nome())) {
+      n++;
+    }
+    c.title = nome();
     c.updatedAt = DateTime.now();
     songs.insert(0, c);
     _songSnaps[c.id] = _snapOf(c);

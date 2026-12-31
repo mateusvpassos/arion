@@ -159,6 +159,12 @@ class _ObraPageState extends State<ObraPage> {
       ),
     );
     if (nome == null || nome.isEmpty || !context.mounted) return;
+    if (a.temVersaoChamada(AcervoState.obraDe(base), nome)) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Já existe uma versão chamada “$nome”. Escolha outro nome.'),
+      ));
+      return;
+    }
     final v = a.novaVersao(base, nome);
     setState(() => _sel = v.id);
     // abre p/ já adaptar

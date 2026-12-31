@@ -5,8 +5,10 @@ import '../cloud/acervo.dart';
 import '../cloud/cloud_state.dart';
 import '../core/chord_engine.dart';
 import '../core/letras.dart';
+import '../core/validar.dart';
 import 'package:image_picker/image_picker.dart' show ImageSource;
 import 'ocr_imagem.dart';
+import 'song_view_page.dart';
 import '../data/store.dart';
 import '../models/song.dart';
 import 'package:provider/provider.dart';
@@ -219,13 +221,24 @@ class _SongEditPageState extends State<SongEditPage> {
 
   Future<void> _save() async {
     if (_mode == 1) _applyText();
-    _song.title = _title.text.trim().isEmpty
-        ? 'Sem título'
-        : _title.text.trim();
+    _song.title = _title.text.trim();
     _song.artist = _artist.text.trim();
-    _song.key = _key.text.trim().isEmpty ? 'C' : _key.text.trim();
+    _song.key = arrumarTom(_key.text);
+    if (_key.text != _song.key) _key.text = _song.key;
     _song.notes = _notes.text.trim();
-    _song.bpm = int.tryParse(_bpm.text.trim()) ?? 0;
+    final bpm = _bpm.text.trim();
+    // "abc" também é erro, não "sem BPM"
+    _song.bpm = bpm.isEmpty ? 0 : int.tryParse(bpm) ?? -1;
+    final p = validar(_song);
+    setState(() => _problemas = p);
+    if (!p.vazio) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('Não salvei. ${p.primeiro}')));
+      return;
+    }
+    if (!_sugestao && await _jaTenho()) return;
+    if (!mounted) return;
     if (_sugestao) {
       final nota = await _pedirNota();
       if (nota == null || !mounted) return;
@@ -250,6 +263,65 @@ class _SongEditPageState extends State<SongEditPage> {
     }
     Navigator.pop(context);
   }
+
+  Problemas _problemas = const Problemas();
+
+  /// A mesma pessoa não guarda a mesma música duas vezes. Só confere quando o
+  /// nome é novo: quem já tinha duas com o mesmo nome segue editando.
+  Future<bool> _jaTenho() async {
+    final origem = widget.acervo ??
+        (widget.novo == null
+            ? context.read<AppState>().songById(widget.songId)
+            : null);
+    if (_song.obra.isNotEmpty ||
+        (origem != null && mesmaMusica(origem, _song))) {
+      return false;
+    }
+    final ja = context.read<AcervoState>().minhaRepetida(_song);
+    if (ja == null) return false;
+    final abrir = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Você já tem esta música'),
+        content: Text(
+          '“${ja.title}”${ja.artist.isEmpty ? '' : ' (${ja.artist})'} já está '
+          'nas suas músicas, então não salvei outra igual. Se for outra '
+          'música, mude o título ou preencha o artista. Se abrir a que já '
+          'existe, o que está nesta tela se perde.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Voltar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Abrir a que já existe'),
+          ),
+        ],
+      ),
+    );
+    if (abrir == true && mounted) {
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => SongViewPage(songId: ja.id)),
+      );
+    }
+    return true;
+  }
+
+  Widget _erro(String? texto) => texto == null
+      ? const SizedBox.shrink()
+      : Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text(
+            texto,
+            style: TextStyle(
+              fontSize: 13,
+              color: Theme.of(context).colorScheme.error,
+            ),
+          ),
+        );
 
   /// Recado opcional junto da sugestão. null = desistiu.
   Future<String?> _pedirNota() {
@@ -415,7 +487,7 @@ class _SongEditPageState extends State<SongEditPage> {
         _artist.text = meta.artist!;
       }
       if (meta.key != null) _key.text = meta.key!;
-      if (meta.capo != null) _song.capo = meta.capo!;
+      if (meta.capo != null && meta.capo! <= 12) _song.capo = meta.capo!;
       _maybeSuggestKey();
       _mode = 0;
       _recordChange();
@@ -587,11 +659,18 @@ class _SongEditPageState extends State<SongEditPage> {
             controller: _title,
             autofocus: widget.novo != null,
             style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-            decoration: const InputDecoration(
+            onChanged: (_) {
+              if (_problemas.titulo != null) {
+                setState(() => _problemas = _problemas.sem(titulo: true));
+              }
+            },
+            decoration: InputDecoration(
               hintText: 'Título da música',
               isDense: true,
+              error: _problemas.titulo == null ? null : const SizedBox.shrink(),
             ),
           ),
+          _erro(_problemas.titulo),
           const SizedBox(height: 12),
           Row(
             children: [
@@ -610,16 +689,20 @@ class _SongEditPageState extends State<SongEditPage> {
                 child: TextField(
                   controller: _key,
                   // a paleta de acordes segue o tom
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (_) =>
+                      setState(() => _problemas = _problemas.sem(tom: true)),
                   textAlign: TextAlign.center,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Tom',
                     isDense: true,
+                    error:
+                        _problemas.tom == null ? null : const SizedBox.shrink(),
                   ),
                 ),
               ),
             ],
           ),
+          _erro(_problemas.tom),
           const SizedBox(height: 12),
           Wrap(
             spacing: 6,
@@ -660,9 +743,16 @@ class _SongEditPageState extends State<SongEditPage> {
                 child: TextField(
                   controller: _bpm,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
+                  onChanged: (_) {
+                    if (_problemas.bpm != null) {
+                      setState(() => _problemas = _problemas.sem(bpm: true));
+                    }
+                  },
+                  decoration: InputDecoration(
                     labelText: 'BPM',
                     isDense: true,
+                    error:
+                        _problemas.bpm == null ? null : const SizedBox.shrink(),
                   ),
                 ),
               ),
@@ -674,6 +764,7 @@ class _SongEditPageState extends State<SongEditPage> {
               ),
             ],
           ),
+          _erro(_problemas.bpm),
         ],
       ),
     );

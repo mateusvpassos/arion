@@ -894,7 +894,11 @@ class _SongViewPageState extends State<SongViewPage>
             final nome = await _pedirNome('Publicar como nova versão',
                 'Nome da versão (ex.: Versão ${c.grupo?.nome ?? 'nossa'}, Simplificada)');
             if (nome == null || nome.isEmpty) return;
-            a.publicar(base, nomeVersao: nome, obra: AcervoState.obraDe(origem!));
+            if (a.temVersaoChamada(AcervoState.obraDe(origem!), nome)) {
+              _aviso('Já existe uma versão chamada “$nome”. Escolha outro nome.');
+              return;
+            }
+            a.publicar(base, nomeVersao: nome, obra: AcervoState.obraDe(origem));
             _aviso('Nova versão "$nome" publicada no acervo');
         }
       },

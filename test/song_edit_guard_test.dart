@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:arion/cloud/acervo.dart';
 import 'package:arion/cloud/cloud_state.dart';
+import 'package:arion/core/chord_engine.dart';
 import 'package:arion/data/store.dart';
 import 'package:arion/models/song.dart';
 import 'package:arion/ui/song_edit_page.dart';
@@ -69,7 +70,11 @@ void main() {
 
   testWidgets('"Salvar" no aviso grava e sai', (t) async {
     final st = AppState();
-    final nova = Song(id: 'n', title: 'Nova música');
+    final nova = Song(
+      id: 'n',
+      title: 'Nova música',
+      sections: ChordEngine.importText('G\nAve'),
+    );
     await t.pumpWidget(_app(st, SongEditPage(songId: 'n', novo: nova)));
     await t.tap(find.text('abrir'));
     await t.pumpAndSettle();
